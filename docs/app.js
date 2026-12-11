@@ -2182,6 +2182,20 @@ function populatePurchaseBatchSelect(){
  el.innerHTML=batches.map(b=>`<option value="${escapeAttr(b.id)}">${escapeHtml(b.code)} — ${escapeHtml(b.name)}</option>`).join("");
  if(previous&&batches.some(b=>b.id===previous))el.value=previous;else if(batches.length)el.value=batches[0].id;
 }
+function getPurchaseBatchItemCurrentStats(batch, item) {
+ const code=String(item.deviceCode||"");
+ const activeBatches=(STATE.purchaseBatches||[]).filter(b=>(b.items||[]).some(x=>!x.unlinkedAt&&String(x.deviceCode||"")===code&&Number(x.receivedQuantity||0)>0));
+ // Không thể gán tồn hiện tại cho một đợt cụ thể nếu cùng mã thiết bị có nhiều nguồn mua.
+ if(activeBatches.length!==1 || String(activeBatches[0].id)!==String(batch.id)) return {known:false,issued:null,usage:null,remaining:null,damaged:null};
+ const d=(STATE.devices||[]).find(x=>String(x.code||"")===code);
+ if(!d) return {known:false,issued:null,usage:null,remaining:null,damaged:null};
+ const received=Math.max(0,Number(item.receivedQuantity)||0);
+ const stock=Math.max(0,deviceStockQuantity(d));
+ const usage=Math.max(0,deviceUsageQuantity(d));
+ const damaged=Math.max(0,deviceDamagedQuantity(d));
+ const cap=n=>Math.min(received,n);
+ return {known:true,issued:cap(Math.max(0,received-stock)),usage:cap(usage),remaining:cap(stock),damaged:cap(damaged)};
+}
 function renderPurchaseBatchDashboard(){
  const select=document.getElementById("purchaseBatchSelect");if(!select)return;
  populatePurchaseBatchSelect();
@@ -2189,23 +2203,30 @@ function renderPurchaseBatchDashboard(){
  const info=document.getElementById("purchaseBatchInfo"),stats=document.getElementById("purchaseBatchStats"),body=document.getElementById("purchaseBatchRows"),loansBody=document.getElementById("purchaseBatchLoans"),receiptsBody=document.getElementById("purchaseBatchReceipts");
  if(!batch){
   if(info)info.innerHTML='<span class="muted">Chưa có đợt mua. Bấm “Tạo đợt mua” để bắt đầu theo dõi.</span>';
-  if(stats)stats.innerHTML="";if(body)body.innerHTML='<tr><td colspan="7" class="muted">Chưa có dữ liệu đợt mua.</td></tr>';if(loansBody)loansBody.innerHTML="";if(receiptsBody)receiptsBody.innerHTML="";return;
+  if(stats)stats.innerHTML="";if(body)body.innerHTML='<tr><td colspan="11" class="muted">Chưa có dữ liệu đợt mua.</td></tr>';if(loansBody)loansBody.innerHTML="";if(receiptsBody)receiptsBody.innerHTML="";return;
  }
- const total=(batch.items||[]).filter(x=>!x.unlinkedAt).reduce((s,x)=>s+Math.max(0,Number(x.requestedQuantity)||0),0);
+ const items=(batch.items||[]).filter(x=>!x.unlinkedAt);
+ const total=items.reduce((s,x)=>s+Math.max(0,Number(x.requestedQuantity)||0),0);
  if(info)info.innerHTML=`<div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap"><div><h3 style="margin:0 0 6px">${escapeHtml(batch.name)}</h3><div class="muted">Mã đợt: <b>${escapeHtml(batch.code)}</b> · Ngày đề nghị mua: ${escapeHtml(batch.requestDate||"—")}</div><div class="muted">Quyết định: ${escapeHtml(batch.decisionNo||"—")} · Hợp đồng: ${escapeHtml(batch.contractNo||"—")} · Nguồn kinh phí: ${escapeHtml(batch.fundingSource||"—")}</div></div><div style="display:flex;gap:8px;flex-wrap:wrap">${STATE.currentUser?.role==="admin"?`<button class="primary" onclick="openPurchaseBatchItemsForm('${escapeAttr(batch.id)}')">＋ Bổ sung thiết bị</button><button class="secondary" onclick="deletePurchaseBatch('${escapeAttr(batch.id)}')">Xóa đợt mua</button>`:""}</div></div>`;
- const receivedTotal=(batch.items||[]).filter(x=>!x.unlinkedAt).reduce((s,x)=>s+Math.max(0,Number(x.receivedQuantity)||0),0);
+ const receivedTotal=items.reduce((s,x)=>s+Math.max(0,Number(x.receivedQuantity)||0),0);
  const remainingTotal=Math.max(0,total-receivedTotal);
- const cards=[["Số mặt hàng",(batch.items||[]).filter(x=>!x.unlinkedAt).length],["Tổng số lượng đề nghị",total],["Đã nhập kho",receivedTotal],["Còn phải nhập",remainingTotal],["Đã cấp / đang dùng","Theo dõi theo mã thiết bị"],["Hỏng / sửa chữa","Theo dõi theo mã thiết bị"]];
- if(stats)stats.innerHTML=cards.map(([label,value])=>`<div class="card stat-card"><span class="muted">${label}</span><h2 style="font-size:${typeof value==="number"?"1.5rem":"1rem"}">${typeof value==="number"?value.toLocaleString("vi-VN"):value}</h2></div>`).join("");
- if(body)body.innerHTML=(batch.items||[]).filter(x=>!x.unlinkedAt).map(x=>{const requested=Math.max(0,Number(x.requestedQuantity)||0),received=Math.max(0,Number(x.receivedQuantity)||0);return `<tr><td><b>${escapeHtml(x.deviceCode)}</b></td><td>${escapeHtml(x.deviceName)}</td><td>${requested}</td><td>${received}</td><td>${Math.max(0,requested-received)}</td><td>${escapeHtml(x.unit||"cái")}</td><td>${escapeHtml(x.category||"")}</td></tr>`;}).join("")||'<tr><td colspan="7" class="muted">Đợt mua chưa có thiết bị.</td></tr>';
+ const itemStats=items.map(x=>({item:x,stats:getPurchaseBatchItemCurrentStats(batch,x)}));
+ const known=itemStats.filter(x=>x.stats.known);
+ const sum=k=>known.reduce((n,x)=>n+(Number(x.stats[k])||0),0);
+ const unknown=itemStats.length-known.length;
+ const cards=[["Số mặt hàng",items.length],["Tổng số lượng đề nghị",total],["Đã nhập theo đợt",receivedTotal],["Còn phải nhập",remainingTotal],["Đã cấp phát",sum("issued")],["Đang sử dụng",sum("usage")],["Còn trong kho",sum("remaining")],["Hư hỏng / sửa chữa",sum("damaged")]];
+ if(stats)stats.innerHTML=cards.map(([label,value])=>`<div class="card stat-card"><span class="muted">${label}</span><h2 style="font-size:1.5rem">${Number(value).toLocaleString("vi-VN")}</h2></div>`).join("");
+ if(body)body.innerHTML=itemStats.map(({item:x,stats:t})=>{const requested=Math.max(0,Number(x.requestedQuantity)||0),received=Math.max(0,Number(x.receivedQuantity)||0);return `<tr><td><b>${escapeHtml(x.deviceCode)}</b></td><td>${escapeHtml(x.deviceName)}</td><td>${requested}</td><td>${received}</td><td>${Math.max(0,requested-received)}</td><td>${t.known?t.issued:"Chưa phân bổ"}</td><td>${t.known?t.usage:"Chưa phân bổ"}</td><td>${t.known?t.remaining:"Chưa phân bổ"}</td><td>${t.known?t.damaged:"Chưa phân bổ"}</td><td>${escapeHtml(x.unit||"cái")}</td><td>${escapeHtml(x.category||"")}</td></tr>`;}).join("")||'<tr><td colspan="11" class="muted">Đợt mua chưa có thiết bị.</td></tr>';
+ if(unknown&&info) info.insertAdjacentHTML("beforeend",`<p class="muted" style="margin:10px 0 0">Có ${unknown} mặt hàng chưa thể phân bổ trạng thái hiện tại vì cùng mã thiết bị xuất hiện ở nhiều đợt mua hoặc chưa có đủ dữ liệu nhập theo đợt. Các dòng này không được cộng vào tổng trạng thái để tránh thống kê trùng.</p>`);
  const linkedReceipts=(STATE.movements||[]).filter(m=>m.type==="Nhập kho"&&m.purchaseBatchId===batch.id&&!(m.cancelled||m.cancelledAt));
- const initialReceipts=(batch.items||[]).filter(x=>!x.unlinkedAt&&Number(x.initialReceivedQuantity)>0&&String(x.initialReceiptSource||"").startsWith("device."));
- const receiptRows=[...initialReceipts.map(x=>`<tr><td>${x.initialReceivedAt?new Date(x.initialReceivedAt).toLocaleString("vi-VN"):"—"}</td><td>${escapeHtml(x.deviceCode||"")}</td><td>${Number(x.initialReceivedQuantity||0).toLocaleString("vi-VN")} ${escapeHtml(x.unit||"cái")}</td><td>${escapeHtml(x.initialReceivedLocation||"")}</td><td>${escapeHtml(x.initialReceivedBy||"")} <span class="muted">(Tạo thiết bị ban đầu)</span></td></tr>`),...linkedReceipts.map(m=>`<tr><td>${m.createdAt?new Date(m.createdAt).toLocaleString("vi-VN"):"—"}</td><td>${escapeHtml(m.deviceCode||"")}</td><td>${Number(m.quantity||0).toLocaleString("vi-VN")} ${escapeHtml(m.unit||"cái")}</td><td>${escapeHtml(m.toLocation||"")}</td><td>${escapeHtml(m.createdBy||"")}</td></tr>`)];
+ const initialReceipts=items.filter(x=>Number(x.initialReceivedQuantity)>0&&String(x.initialReceiptSource||"").startsWith("device."));
+ const receiptRows=[...initialReceipts.map(x=>`<tr><td>${x.initialReceivedAt?new Date(x.initialReceivedAt).toLocaleString("vi-VN"):"—"}</td><td>${escapeHtml(x.deviceCode||"")}</td><td>${Number(x.initialReceivedQuantity||0).toLocaleString("vi-VN")} ${escapeHtml(x.unit||"cái")}</td><td>${escapeHtml(x.initialReceivedLocation||"")}</td><td>${escapeHtml(x.initialReceivedBy||"")} <span class="muted">(Tạo/liên kết thiết bị ban đầu)</span></td></tr>`),...linkedReceipts.map(m=>`<tr><td>${m.createdAt?new Date(m.createdAt).toLocaleString("vi-VN"):"—"}</td><td>${escapeHtml(m.deviceCode||"")}</td><td>${Number(m.quantity||0).toLocaleString("vi-VN")} ${escapeHtml(m.unit||"cái")}</td><td>${escapeHtml(m.toLocation||"")}</td><td>${escapeHtml(m.createdBy||"")}</td></tr>`)];
  if(receiptsBody)receiptsBody.innerHTML=receiptRows.join("")||'<tr><td colspan="5" class="muted">Chưa có số lượng nhận hàng được ghi nhận cho đợt mua này.</td></tr>';
- const codes=new Set((batch.items||[]).filter(x=>!x.unlinkedAt).map(x=>String(x.deviceCode)));
+ const codes=new Set(items.map(x=>String(x.deviceCode)));
  const loans=(STATE.loans||[]).filter(l=>codes.has(String(l.deviceCode)));
  if(loansBody)loansBody.innerHTML=loans.map(l=>`<tr><td>${escapeHtml(l.id)}</td><td>${escapeHtml(l.deviceCode)} — ${escapeHtml(l.deviceName)}</td><td>${escapeHtml(l.borrower||"")}</td><td>${escapeHtml(l.department||"")}</td><td>${escapeHtml(loanDate(l.loanDate))}</td><td>${Number(l.quantity)||0}</td><td>${Number(l.returnedQuantity)||0}</td><td>${loanActiveQty(l)}</td></tr>`).join("")||'<tr><td colspan="8" class="muted">Chưa có phiếu mượn liên quan.</td></tr>';
 }
+
 async function deletePurchaseBatch(id){
  if(STATE.currentUser?.role!=="admin")return alert("Chỉ quản trị viên mới được xóa đợt mua.");
  const batch=(STATE.purchaseBatches||[]).find(b=>b.id===id);if(!batch)return;
@@ -2215,9 +2236,9 @@ async function deletePurchaseBatch(id){
 function exportPurchaseBatchReport(){
  const batch=(STATE.purchaseBatches||[]).find(b=>b.id===document.getElementById("purchaseBatchSelect")?.value);
  if(!batch)return alert("Chưa có đợt mua để xuất báo cáo.");
- const rows=[["BÁO CÁO ĐỢT MUA"],["Mã đợt",batch.code],["Tên đợt",batch.name],["Ngày đề nghị mua",batch.requestDate],["Quyết định",batch.decisionNo||""],["Hợp đồng",batch.contractNo||""],["Ngày mua",batch.purchaseDate||""],["Nguồn kinh phí",batch.fundingSource||""],["Giá trị",batch.value||""],[],["Mã thiết bị","Tên thiết bị","Danh mục","Số lượng đề nghị","Đã nhập kho theo đợt","Còn phải nhập","Đơn vị"]];
- (batch.items||[]).forEach(x=>{const req=Math.max(0,Number(x.requestedQuantity)||0),rec=Math.max(0,Number(x.receivedQuantity)||0);rows.push([x.deviceCode,x.deviceName,x.category,req,rec,Math.max(0,req-rec),x.unit]);});
- rows.push([],["GHI CHÚ","Số lượng đã nhập kho gồm số lượng ghi nhận khi tạo/liên kết thiết bị đang có trong kho và các phiếu Nhập kho gắn mã đợt mua. Báo cáo trạng thái đang sử dụng/cho mượn/hỏng/sửa chữa theo từng đợt chưa được phân bổ riêng nếu cùng mã thiết bị thuộc nhiều đợt."]);
+ const rows=[["BÁO CÁO ĐỢT MUA"],["Mã đợt",batch.code],["Tên đợt",batch.name],["Ngày đề nghị mua",batch.requestDate],["Quyết định",batch.decisionNo||""],["Hợp đồng",batch.contractNo||""],["Ngày mua",batch.purchaseDate||""],["Nguồn kinh phí",batch.fundingSource||""],["Giá trị",batch.value||""],[],["Mã thiết bị","Tên thiết bị","Danh mục","Số lượng đề nghị","Đã nhập theo đợt","Còn phải nhập","Đã cấp phát","Đang sử dụng","Còn trong kho","Hư hỏng/sửa chữa","Đơn vị"]];
+ (batch.items||[]).filter(x=>!x.unlinkedAt).forEach(x=>{const req=Math.max(0,Number(x.requestedQuantity)||0),rec=Math.max(0,Number(x.receivedQuantity)||0),t=getPurchaseBatchItemCurrentStats(batch,x);rows.push([x.deviceCode,x.deviceName,x.category,req,rec,Math.max(0,req-rec),t.known?t.issued:"Chưa phân bổ",t.known?t.usage:"Chưa phân bổ",t.known?t.remaining:"Chưa phân bổ",t.known?t.damaged:"Chưa phân bổ",x.unit]);});
+ rows.push([], ["GHI CHÚ","Trạng thái hiện tại chỉ được tổng hợp khi mã thiết bị có nguồn thuộc duy nhất một đợt mua. Nếu cùng mã thiết bị xuất hiện ở nhiều đợt, báo cáo ghi Chưa phân bổ để tránh gán nhầm hoặc tính trùng. Đây là thống kê hiện trạng, không phải tổng lũy kế lịch sử cấp phát."]);
  downloadCSV(`bao-cao-${batch.code}.csv`,rows);
 }
 
